@@ -40,6 +40,11 @@ for example, a "variable" has to have an expected unit and usually has a descrip
 Read the `SDMX Guidelines <https://sdmx.org/?page_id=4345>`_ for more information on
 the concept of codelists.
 
+.. note::
+
+   Read the detailed **Users Guides** for this package on the `IIASA ECE documentation website 
+   <https://docs.ece.iiasa.ac.at/user-guide/nomenclature.html>`_.
+
 Validation and region-processing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -51,19 +56,6 @@ The **nomenclature** package supports three main use cases:
   "common regions" (i.e., regions that are used for scenario comparison in a project).
 
 The codelists and mappings are stored as yaml files.
-The ECE documentation covers the
-`project directory structure <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/directory-structure.html>`_,
-`codelists <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/codelist.html>`_,
-`variable codelists <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/variable-codelist.html>`_,
-`region codelists <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/region-codelist.html>`_,
-`project configuration <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/config.html>`_,
-`model mappings <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/model-mappings.html>`_,
-`scenario workflows <https://docs.ece.iiasa.ac.at/user-guide/nomenclature/scenario-workflow.html>`_,
-`local processing <https://docs.ece.iiasa.ac.at/user-guide/advanced/local-processing.html>`_,
-and `model registration <https://docs.ece.iiasa.ac.at/user-guide/preparing-scenario-submissions/model-registration.html>`_.
-See the
-`Scenario processing and validation guide <https://docs.ece.iiasa.ac.at/user-guide/nomenclature.html>`_
-for an overview.
 
 Utility for country names and abbreviations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
