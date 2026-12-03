@@ -15,6 +15,7 @@ from nomenclature.exceptions import UnknownRegionError
 from nomenclature.nuts import nuts
 from nomenclature.processor import Processor
 from nomenclature.processor.region import (
+    _log_missing_weights,
     aggregate_region_with_variable_rules,
     merge_with_preaggregated_data,
 )
@@ -128,7 +129,7 @@ class NutsProcessor(Processor):
             If the result contains regions not defined in the region codelist.
         """
         processed_dfs: list[IamDataFrame] = []
-        warned_variables: set[str] = set()
+        available_variables = set(df.variable)
 
         # Check for NUTS regions not listed in the configuration
         all_nuts = {r.code for r in nuts.get(level=[1, 2, 3])}
@@ -152,7 +153,7 @@ class NutsProcessor(Processor):
                 logger.info(f"Applying NUTS processing for model '{model}'")
                 processed_dfs.append(
                     self._apply_nuts_processing(
-                        model_df, warned_variables=warned_variables
+                        model_df, available_variables=available_variables
                     )[0]
                 )
 
@@ -167,7 +168,7 @@ class NutsProcessor(Processor):
         model_df: IamDataFrame,
         source_regions: list[str],
         parent_prefix_length: int,
-        warned_variables: set[str],
+        missing_weights: list[pd.DataFrame],
     ) -> IamDataFrame:
         """Aggregate source NUTS regions to their parent region.
 
@@ -179,8 +180,8 @@ class NutsProcessor(Processor):
             List of NUTS region codes to aggregate
         parent_prefix_length : int
             Length of parent region code (4 for NUTS2, 3 for NUTS1, 2 for country)
-        warned_variables : set of str
-            Variables already reported for missing weights in this processing call
+        missing_weights : list of pd.DataFrame
+            Missing weight coordinates, logged after aggregation
 
         Returns
         -------
@@ -208,14 +209,16 @@ class NutsProcessor(Processor):
                 parent,
                 constituents,
                 self.variable_codelist,
-                warned_variables,
+                missing_weights,
             )
             aggregated_data.extend(aggregated)
 
+        if not aggregated_data:
+            return model_df.filter(region=[])
         return IamDataFrame(pd.concat(aggregated_data), meta=model_df.meta)
 
     def _aggregate_to_eu27(
-        self, df: IamDataFrame, warned_variables: set[str]
+        self, df: IamDataFrame, missing_weights: list[pd.DataFrame]
     ) -> list[pd.Series]:
         """Aggregate country-level data to European Union (and United Kingdom).
 
@@ -232,8 +235,8 @@ class NutsProcessor(Processor):
         ----------
         df : IamDataFrame
             Country-level data (after NUTS aggregation).
-        warned_variables : set of str
-            Variables already reported for missing weights in this processing call.
+        missing_weights : list of pd.DataFrame
+            Missing weight coordinates, logged after aggregation.
 
         Returns
         -------
@@ -261,7 +264,7 @@ class NutsProcessor(Processor):
                     "European Union",
                     sorted(available_eu27),
                     self.variable_codelist,
-                    warned_variables,
+                    missing_weights,
                 )
             )
 
@@ -278,7 +281,7 @@ class NutsProcessor(Processor):
                     "European Union and United Kingdom",
                     sorted(available_eu27) + [uk_name],
                     self.variable_codelist,
-                    warned_variables,
+                    missing_weights,
                 )
             )
 
@@ -289,7 +292,7 @@ class NutsProcessor(Processor):
         model_df: IamDataFrame,
         return_aggregation_difference: bool = False,
         rtol_difference: float = 0.01,
-        warned_variables: set[str] | None = None,
+        available_variables: set[str] | None = None,
     ):
         """Apply the full NUTS aggregation pipeline for a single model.
 
@@ -302,17 +305,15 @@ class NutsProcessor(Processor):
         rtol_difference : float, optional
             Relative tolerance used when comparing pre-aggregated country data
             against freshly aggregated values.
-        warned_variables : set of str, optional
-            Variables already reported for missing weights in this processing call.
-
+        available_variables : set of str, optional
+            Variables present in the full submitted dataset.
         Returns
         -------
         tuple[IamDataFrame, Any]
             Processed data and (optionally populated) aggregation difference.
         """
         model = model_df.model[0]
-        if warned_variables is None:
-            warned_variables = set()
+        missing_weights: list[pd.DataFrame] = []
 
         _df = model_df.copy()
 
@@ -325,7 +326,7 @@ class NutsProcessor(Processor):
                     [
                         _df,
                         self._aggregate_nuts_level(
-                            _df, nuts3_in_data.region, 4, warned_variables
+                            _df, nuts3_in_data.region, 4, missing_weights
                         ),
                     ]
                 )
@@ -337,7 +338,7 @@ class NutsProcessor(Processor):
                     [
                         _df,
                         self._aggregate_nuts_level(
-                            _df, nuts2_in_data.region, 3, warned_variables
+                            _df, nuts2_in_data.region, 3, missing_weights
                         ),
                     ]
                 )
@@ -345,29 +346,41 @@ class NutsProcessor(Processor):
             # NUTS1 > Country aggregation (uses original NUTS1 + aggregated NUTS1)
             if nuts1_in_data := _df.filter(region={r.code for r in nuts.get(level=1)}):
                 _nuts1_agg = self._aggregate_nuts_level(
-                    _df, nuts1_in_data.region, 2, warned_variables
+                    _df, nuts1_in_data.region, 2, missing_weights
                 )
 
             # Compare & merge country-level aggregated data with any pre-aggregated
             # country data in the original model input
-            _data, difference = merge_with_preaggregated_data(
-                model_df,
-                [_nuts1_agg._data] if nuts1_in_data else [],
-                countries.names,
-                self.variable_codelist,
-                rtol_difference,
-                return_aggregation_difference,
-                model,
-            )
+            nuts_to_keep = set(_df.region) & set(self.nuts_codelist.mapping)
+            if (
+                nuts_to_keep
+                and (not nuts1_in_data or _nuts1_agg.empty)
+                and model_df.filter(region=countries.names).empty
+            ):
+                _data, difference = _df._data.iloc[0:0], pd.DataFrame()
+            else:
+                _data, difference = merge_with_preaggregated_data(
+                    model_df,
+                    [_nuts1_agg._data]
+                    if nuts1_in_data and not _nuts1_agg.empty
+                    else [],
+                    countries.names,
+                    self.variable_codelist,
+                    rtol_difference,
+                    return_aggregation_difference,
+                    model,
+                )
 
             # EU27(+UK) aggregation from country-level data
-            _country_df = IamDataFrame(_data, meta=model_df.meta)
-            if eu_target_regions := [
-                r
-                for r in ("European Union", "European Union and United Kingdom")
-                if r in self.region_codelist.mapping
-            ]:
-                _eu_aggregated = self._aggregate_to_eu27(_country_df, warned_variables)
+            if not _data.empty and (
+                eu_target_regions := [
+                    r
+                    for r in ("European Union", "European Union and United Kingdom")
+                    if r in self.region_codelist.mapping
+                ]
+            ):
+                _country_df = IamDataFrame(_data, meta=model_df.meta)
+                _eu_aggregated = self._aggregate_to_eu27(_country_df, missing_weights)
                 if _eu_aggregated:
                     _eu_data, _ = merge_with_preaggregated_data(
                         model_df,
@@ -382,7 +395,13 @@ class NutsProcessor(Processor):
 
             # Include all NUTS regions (source + intermediate aggregated levels)
             # that are present in the configured nuts_codelist
-            if nuts_to_keep := set(_df.region) & set(self.nuts_codelist.mapping):
+            if nuts_to_keep:
                 _data = pd.concat([_data, _df.filter(region=list(nuts_to_keep))._data])
 
+        _log_missing_weights(
+            missing_weights,
+            set(model_df.variable)
+            if available_variables is None
+            else available_variables,
+        )
         return IamDataFrame(_data, meta=model_df.meta), difference
