@@ -174,13 +174,20 @@ def test_eu27_uk_aggregation_with_uk():
     assert (eu_uk_data.data["value"] == eu_value + 1.0).all()
 
 
-def test_missing_weights_warn_once(caplog):
-    """Test variable weight warning is logged once across EU aggregates."""
+def test_missing_weights_error_once(caplog):
+    """Test missing weights are logged once across EU aggregates."""
     countries = EU27_NAMES[:EU27_MIN_COUNTRIES] + [UK_NAME]
     test_df = IamDataFrame(
         pd.DataFrame(
             [
-                ["model_a", "scen_a", country, "Price|Carbon", "USD/t CO2", 2]
+                [
+                    "model_a",
+                    "scen_a",
+                    country,
+                    "Price|Carbon",
+                    "USD/t CO2",
+                    100 if country == countries[0] else 2,
+                ]
                 for country in countries
             ]
             + [
@@ -203,14 +210,71 @@ def test_missing_weights_warn_once(caplog):
 
     targets = {"European Union", "European Union and United Kingdom"}
     assert targets <= set(result.filter(variable="Emissions|CO2").region)
-    assert not targets & set(result.filter(variable="Price|Carbon").region)
-    warnings = [
+    prices = result.filter(variable="Price|Carbon", region=targets)
+    assert set(prices.region) == targets
+    assert (prices.data["value"] == 2).all()
+    errors = [
         record.getMessage()
         for record in caplog.records
-        if "'Price|Carbon'" in record.getMessage() and record.levelname == "WARNING"
+        if record.levelname == "ERROR" and "Missing weight check" in record.getMessage()
     ]
-    assert len(warnings) == 1
-    assert "'European Union'" in warnings[0]
+    assert len(errors) == 1
+    assert f"region={countries[0]}, year=2005: Price|Carbon" in errors[0]
+
+
+def test_missing_weights_with_only_nuts_data(caplog):
+    """Test missing weights are logged for NUTS aggregation."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                ["model_a", "scen_a", "AT111", "Price|Carbon", "USD/t CO2", 2],
+                ["model_a", "scen_a", "AT112", "Price|Carbon", "USD/t CO2", 3],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(NUTS_TEST_DIR / "definitions")
+    weighted_dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable.mapping.update(weighted_dsd.variable.mapping)
+    result = NutsProcessor.from_definition(dsd).apply(df)
+    assert set(result.region) == {"AT111", "AT112"}
+    assert any(
+        r.levelname == "WARNING"
+        and "Weights missing from dataset" in r.getMessage()
+        and "Emissions|CO2" in r.getMessage()
+        and "Price|Carbon" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_missing_nuts_weight_present_in_other_model_is_error(caplog):
+    """
+    Test missing NUTS weights in one model are logged as an error if
+    present in another model."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                ["model_a", "scen_a", "AT111", "Price|Carbon", "USD/t CO2", 2],
+                ["model_b", "scen_b", "AT112", "Emissions|CO2", "Mt CO2", 1],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(NUTS_TEST_DIR / "definitions")
+    weighted_dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable.mapping.update(weighted_dsd.variable.mapping)
+    NutsProcessor.from_definition(dsd).apply(df)
+
+    assert any(
+        r.levelname == "ERROR"
+        and "region=AT111, year=2005: Price|Carbon" in r.getMessage()
+        for r in caplog.records
+    )
+    assert "Weights missing from dataset" not in caplog.text
 
 
 def test_eu27_aggregation_without_uk():
