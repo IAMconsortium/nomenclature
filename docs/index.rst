@@ -42,8 +42,8 @@ the concept of codelists.
 
 .. note::
 
-   Read the detailed **Users Guides** for this package on the `IIASA ECE documentation website 
-   <https://docs.ece.iiasa.ac.at/user-guide/nomenclature.html>`_.
+   Read the detailed `User Guides <https://docs.ece.iiasa.ac.at/user-guide/nomenclature.html>`_
+   on the IIASA Scenario Services documentation pages.
 
 Validation and region-processing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
