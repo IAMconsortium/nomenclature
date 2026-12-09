@@ -224,12 +224,18 @@ class RegionAggregationMapping(BaseModel):
     @model_validator(mode="after")
     def check_constituent_regions_in_native_regions(self) -> "RegionAggregationMapping":
         """Check that all constituent regions in common regions are listed as native regions."""
-        if self.common_regions and self.native_regions and (missing := {
-            cr for r in self.common_regions for cr in r.constituent_regions
-        }.difference([r.name for r in self.native_regions] + self.exclude_regions)):
-            raise ConstituentsNotNativeError(
-                {"regions": missing, "file": self.file}
+        if (
+            self.common_regions
+            and self.native_regions
+            and (
+                missing := {
+                    cr for r in self.common_regions for cr in r.constituent_regions
+                }.difference(
+                    [r.name for r in self.native_regions] + self.exclude_regions
+                )
             )
+        ):
+            raise ConstituentsNotNativeError({"regions": missing, "file": self.file})
         return self
 
     @classmethod
@@ -631,14 +637,14 @@ class RegionProcessor(Processor):
         for model in df.model:
             model_df = df.filter(model=model)
 
-            # if no mapping is defined the data frame is returned unchanged
+            # If no mapping is defined, the dataframe is returned unchanged
             if model not in self.mappings:
                 logger.info(
                     f"Skipping region aggregation for model '{model}' (no region processing mapping)"
                 )
                 processed_dfs.append(model_df)
 
-            # otherwise we first rename, then aggregate
+            # Otherwise first rename, then aggregate
             else:
                 file = self.mappings[model].file
                 logger.info(
@@ -695,6 +701,7 @@ class RegionProcessor(Processor):
                 f"Must be called for a unique model, found: {model_df.model}"
             )
         model = model_df.model[0]
+        missing_weights: list[pd.DataFrame] = []
 
         self.mappings[model].check_unexpected_regions(model_df)
 
@@ -741,8 +748,11 @@ class RegionProcessor(Processor):
                         common_region.name,
                         common_region.constituent_regions,
                         self.variable_codelist,
+                        missing_weights,
                     )
                     _processed_data.extend(aggregated)
+
+            _log_missing_weights(missing_weights, set(model_df.variable))
 
             # Compare & merge with pre-aggregated data
             _data, difference = merge_with_preaggregated_data(
@@ -825,6 +835,7 @@ def aggregate_region_with_variable_rules(
     target_region: str,
     constituent_regions: list[str],
     variable_codelist: VariableCodeList,
+    missing_weights: list[pd.DataFrame],
 ) -> list[pd.Series]:
     """
     Core region aggregation logic with variable-specific rules.
@@ -846,6 +857,8 @@ def aggregate_region_with_variable_rules(
         Regions to aggregate from
     variable_codelist : VariableCodeList
         Variable definitions with aggregation rules
+    missing_weights : list of pd.DataFrame
+        Missing weight coordinates, logged after aggregation
 
     Returns
     -------
@@ -853,7 +866,7 @@ def aggregate_region_with_variable_rules(
         Aggregated data series
     """
     aggregated_data = []
-    regions = [target_region, constituent_regions]
+    regions = (target_region, constituent_regions)
 
     # Simple aggregation (default sum)
     simple_vars = [var for var in variable_codelist.vars_default_agg_args(df.variable)]
@@ -866,14 +879,26 @@ def aggregate_region_with_variable_rules(
     for var in variable_codelist.vars_special_agg_kwargs(df.variable):
         if var.region_aggregation is None:
             # Standard weighted aggregation
-            _df = _aggregate_region(df, var.name, *regions, **var.pyam_agg_kwargs)
+            _df = _aggregate_region(
+                df,
+                var.name,
+                *regions,
+                missing_weights=missing_weights,
+                **var.pyam_agg_kwargs,
+            )
             if _df is not None and not _df.empty:
                 aggregated_data.append(_df._data)
         else:
             # Aggregation with variable renaming
             for rename_var in var.region_aggregation:
                 for _rename, _kwargs in rename_var.items():
-                    _df = _aggregate_region(df, var.name, *regions, **_kwargs)
+                    _df = _aggregate_region(
+                        df,
+                        var.name,
+                        *regions,
+                        missing_weights=missing_weights,
+                        **_kwargs,
+                    )
                     if _df is not None and not _df.empty:
                         aggregated_data.append(
                             _df.rename(variable={var.name: _rename})._data
@@ -941,17 +966,98 @@ def merge_with_preaggregated_data(
     return _data, difference
 
 
-def _aggregate_region(df, var, *regions, **kwargs):
-    """Perform region aggregation with kwargs catching inconsistent-index errors"""
-    try:
-        return df.aggregate_region(var, *regions, **kwargs)
-    except ValueError as error:
-        if str(error).startswith("Missing weights for the following data"):
-            logger.warning(
-                f"Could not aggregate '{var}' for region '{regions[0]}' ({kwargs})"
+def _aggregate_region(
+    df: IamDataFrame,
+    var: str,
+    target_region: str,
+    constituent_regions: list[str],
+    missing_weights: list[pd.DataFrame],
+    **kwargs,
+):
+    """Perform region aggregation after skipping cases with missing weights."""
+    weight = kwargs.get("weight")
+    # Only weighted sums are checked, other configurations are left to pyam
+    if (
+        weight is not None
+        and not kwargs.get("components", False)
+        and kwargs.get("method", "sum") in ("sum", np.sum)
+    ):
+        # Check for missing weights for given variable per model/scenario
+        rows, missing = _find_missing_weights(df, var, weight, constituent_regions)
+        if not missing.empty:
+            # Log missing weights
+            missing_weights.append(
+                missing.droplevel(["variable", "unit"])
+                .to_frame(index=False)
+                .assign(weight=weight, weighted_variable=var)
             )
-        else:
-            raise
+            # Early return if all rows are missing weights
+            if len(missing) == len(rows):
+                return None
+            df = df.copy()
+            # Drop missing weights
+            df._data = df._data.drop(missing)
+    return df.aggregate_region(var, target_region, constituent_regions, **kwargs)
+
+
+def _find_missing_weights(
+    df: IamDataFrame, var: str, weight: str, regions: list[str]
+) -> tuple[pd.MultiIndex, pd.MultiIndex]:
+    """Check each weighted variable row has a matching weight row."""
+    variable_unit = ["variable", "unit"]
+    region_rows = df._apply_filters(region=regions)
+
+    variable_rows = df._data[region_rows & df._apply_filters(variable=var)].index
+    weight_rows = df._data[region_rows & df._apply_filters(variable=weight)].index
+
+    variable_coordinates = variable_rows.droplevel(variable_unit)
+    weight_coordinates = weight_rows.droplevel(variable_unit)
+    has_weight = variable_coordinates.isin(weight_coordinates)
+
+    return variable_rows, variable_rows[~has_weight]
+
+
+def _log_missing_weights(
+    missing_weights: list[pd.DataFrame], model_variables: set[str]
+) -> None:
+    """Log fully missing (skipped) weights as warnings and partially missing weights as errors."""
+    if not missing_weights:
+        return
+    missing = pd.concat(missing_weights, ignore_index=True).drop_duplicates()
+    fully_missing = missing[~missing["weight"].isin(model_variables)]
+    if not fully_missing.empty:
+        lines = ["Weights missing from model dataset; weighted aggregation skipped:"]
+        for weight, group in fully_missing.groupby("weight", sort=True):
+            variables = ", ".join(sorted(group["weighted_variable"].unique()))
+            runs = ", ".join(
+                f"'{model}' / '{scenario}'"
+                for model, scenario in sorted(
+                    set(zip(group["model"], group["scenario"]))
+                )
+            )
+            lines.append(f"- '{weight}' (weight for {variables}; {runs})")
+        logger.warning("\n".join(lines))
+    partially_missing = missing[missing["weight"].isin(model_variables)]
+    coordinates = [
+        c
+        for c in partially_missing.columns
+        if c not in ("model", "scenario", "weight", "weighted_variable")
+    ]
+    for (model, scenario), group in partially_missing.groupby(
+        ["model", "scenario"], sort=True
+    ):
+        lines = [
+            f"Missing weight check for '{model}', '{scenario}' found:",
+            "Rows without weights are excluded; aggregates may be partial or skipped.",
+        ]
+        for weight, weight_group in group.groupby("weight", sort=True):
+            lines.append(f"- '{weight}' missing for:")
+            for values, variables in weight_group.groupby(
+                coordinates, sort=True, dropna=False
+            )["weighted_variable"]:
+                coord = ", ".join(f"{c}={v}" for c, v in zip(coordinates, values))
+                lines.append(f"  - {coord}: {', '.join(sorted(variables))}")
+        logger.error("\n".join(lines))
 
 
 def _compare_and_merge(
