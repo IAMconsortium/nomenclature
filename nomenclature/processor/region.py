@@ -633,7 +633,6 @@ class RegionProcessor(Processor):
             * If the region-processing results in an empty **IamDataFrame**.
         """
         processed_dfs: list[IamDataFrame] = []
-        available_variables = set(df.variable)
 
         for model in df.model:
             model_df = df.filter(model=model)
@@ -651,11 +650,7 @@ class RegionProcessor(Processor):
                 logger.info(
                     f"Applying region-processing for model '{model}' from '{file}'"
                 )
-                processed_dfs.append(
-                    self._apply_region_processing(
-                        model_df, available_variables=available_variables
-                    )[0]
-                )
+                processed_dfs.append(self._apply_region_processing(model_df)[0])
 
         res = pyam.concat(processed_dfs)
         if not_defined_regions := self.region_codelist.validate_items(res.region):
@@ -682,13 +677,11 @@ class RegionProcessor(Processor):
             IamDataFrame containing aggregation results and pandas dataframe containing
             the differences
         """
-        available_variables = set(df.variable)
         region_processing_results = [
             self._apply_region_processing(
                 df.filter(model=model),
                 rtol_difference=rtol_difference,
                 return_aggregation_difference=True,
-                available_variables=available_variables,
             )
             for model in set(df.model) & set(self.mappings)
         ]
@@ -699,7 +692,6 @@ class RegionProcessor(Processor):
     def _apply_region_processing(
         self,
         model_df: IamDataFrame,
-        available_variables: set[str],
         return_aggregation_difference: bool = False,
         rtol_difference: float = 0.01,
     ) -> tuple[IamDataFrame, pd.DataFrame]:
@@ -760,7 +752,7 @@ class RegionProcessor(Processor):
                     )
                     _processed_data.extend(aggregated)
 
-            _log_missing_weights(missing_weights, available_variables)
+            _log_missing_weights(missing_weights, set(model_df.variable))
 
             # Compare & merge with pre-aggregated data
             _data, difference = merge_with_preaggregated_data(

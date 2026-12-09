@@ -129,7 +129,6 @@ class NutsProcessor(Processor):
             If the result contains regions not defined in the region codelist.
         """
         processed_dfs: list[IamDataFrame] = []
-        available_variables = set(df.variable)
 
         # Check for NUTS regions not listed in the configuration
         all_nuts = {r.code for r in nuts.get(level=[1, 2, 3])}
@@ -151,11 +150,7 @@ class NutsProcessor(Processor):
                 processed_dfs.append(model_df)
             else:
                 logger.info(f"Applying NUTS processing for model '{model}'")
-                processed_dfs.append(
-                    self._apply_nuts_processing(
-                        model_df, available_variables=available_variables
-                    )[0]
-                )
+                processed_dfs.append(self._apply_nuts_processing(model_df)[0])
 
         res = pyam.concat(processed_dfs)
         if not_defined_regions := self.region_codelist.validate_items(res.region):
@@ -290,7 +285,6 @@ class NutsProcessor(Processor):
     def _apply_nuts_processing(
         self,
         model_df: IamDataFrame,
-        available_variables: set[str],
         return_aggregation_difference: bool = False,
         rtol_difference: float = 0.01,
     ):
@@ -305,8 +299,6 @@ class NutsProcessor(Processor):
         rtol_difference : float, optional
             Relative tolerance used when comparing pre-aggregated country data
             against freshly aggregated values.
-        available_variables : set of str
-            Variables present in the full submitted dataset.
 
         Returns
         -------
@@ -399,5 +391,5 @@ class NutsProcessor(Processor):
             if nuts_to_keep:
                 _data = pd.concat([_data, _df.filter(region=list(nuts_to_keep))._data])
 
-        _log_missing_weights(missing_weights, available_variables)
+        _log_missing_weights(missing_weights, set(model_df.variable))
         return IamDataFrame(_data, meta=model_df.meta), difference
