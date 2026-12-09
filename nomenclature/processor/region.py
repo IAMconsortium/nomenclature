@@ -982,50 +982,51 @@ def _aggregate_region(
         and not kwargs.get("components", False)
         and kwargs.get("method", "sum") in ("sum", np.sum)
     ):
-        variable_index, missing = _find_missing_weights(
-            df, var, weight, constituent_regions
-        )
+        # Check for missing weights for given variable per model/scenario
+        rows, missing = _find_missing_weights(df, var, weight, constituent_regions)
         if not missing.empty:
-            # Log missing weights and remove rows with missing weights from the dataframe
+            # Log missing weights
             missing_weights.append(
-                missing.to_frame(index=False).assign(
-                    weight=weight, weighted_variable=var
-                )
+                missing.droplevel(["variable", "unit"])
+                .to_frame(index=False)
+                .assign(weight=weight, weighted_variable=var)
             )
-            if variable_index.difference(missing).empty:
+            # Early return if all rows are missing weights
+            if len(missing) == len(rows):
                 return None
-            data = df._data
-            coordinates = data.index.droplevel(["variable", "unit"])
-            remove = df._apply_filters(variable=var) & coordinates.isin(missing)
             df = df.copy()
-            df._data = data.loc[~remove].copy()
+            # Drop missing weights
+            df._data = df._data.drop(missing)
     return df.aggregate_region(var, target_region, constituent_regions, **kwargs)
 
 
 def _find_missing_weights(
-    df: IamDataFrame, var: str, weight: str, constituent_regions: list[str]
+    df: IamDataFrame, var: str, weight: str, regions: list[str]
 ) -> tuple[pd.MultiIndex, pd.MultiIndex]:
-    """Return variable index and index of rows lacking a matching weight."""
-    regions = df._apply_filters(region=constituent_regions)
+    """Check each weighted variable row has a matching weight row."""
+    variable_unit = ["variable", "unit"]
+    region_rows = df._apply_filters(region=regions)
 
-    def coordinates(variable: str) -> pd.MultiIndex:
-        rows = regions & df._apply_filters(variable=variable)
-        return df._data[rows].droplevel(["variable", "unit"]).index
+    variable_rows = df._data[region_rows & df._apply_filters(variable=var)].index
+    weight_rows = df._data[region_rows & df._apply_filters(variable=weight)].index
 
-    variable_index = coordinates(var)
-    return variable_index, variable_index.difference(coordinates(weight))
+    variable_coordinates = variable_rows.droplevel(variable_unit)
+    weight_coordinates = weight_rows.droplevel(variable_unit)
+    has_weight = variable_coordinates.isin(weight_coordinates)
+
+    return variable_rows, variable_rows[~has_weight]
 
 
 def _log_missing_weights(
-    missing_weights: list[pd.DataFrame], available_variables: set[str]
+    missing_weights: list[pd.DataFrame], model_variables: set[str]
 ) -> None:
     """Log fully missing (skipped) weights as warnings and partially missing weights as errors."""
     if not missing_weights:
         return
     missing = pd.concat(missing_weights, ignore_index=True).drop_duplicates()
-    fully_missing = missing[~missing["weight"].isin(available_variables)]
+    fully_missing = missing[~missing["weight"].isin(model_variables)]
     if not fully_missing.empty:
-        lines = ["Weights missing from dataset; weighted aggregation skipped:"]
+        lines = ["Weights missing from model dataset; weighted aggregation skipped:"]
         for weight, group in fully_missing.groupby("weight", sort=True):
             variables = ", ".join(sorted(group["weighted_variable"].unique()))
             runs = ", ".join(
@@ -1036,7 +1037,7 @@ def _log_missing_weights(
             )
             lines.append(f"- '{weight}' (weight for {variables}; {runs})")
         logger.warning("\n".join(lines))
-    partially_missing = missing[missing["weight"].isin(available_variables)]
+    partially_missing = missing[missing["weight"].isin(model_variables)]
     coordinates = [
         c
         for c in partially_missing.columns
