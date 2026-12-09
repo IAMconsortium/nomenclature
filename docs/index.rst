@@ -40,6 +40,11 @@ for example, a "variable" has to have an expected unit and usually has a descrip
 Read the `SDMX Guidelines <https://sdmx.org/?page_id=4345>`_ for more information on
 the concept of codelists.
 
+.. note::
+
+   Read the detailed `User Guides <https://docs.ece.iiasa.ac.at/user-guide/nomenclature.html>`_
+   on the IIASA Scenario Services documentation pages.
+
 Validation and region-processing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -51,7 +56,6 @@ The **nomenclature** package supports three main use cases:
   "common regions" (i.e., regions that are used for scenario comparison in a project).
 
 The codelists and mappings are stored as yaml files.
-Refer to the :ref:`user_guide` for more information.
 
 Utility for country names and abbreviations
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -67,7 +71,6 @@ Table of Contents
    :maxdepth: 2
 
    installation
-   user_guide
    api
    cli
 

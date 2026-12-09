@@ -66,8 +66,8 @@ Alternatively, it can also be installed directly from source:
 pip install -e git+https://github.com/IAMconsortium/nomenclature#egg=nomenclature-iamc
 ```
 
-See the [User Guide](https://nomenclature-iamc.readthedocs.io/en/latest/user_guide.html)
-for the main use cases of this package.
+See the [user guides](https://docs.ece.iiasa.ac.at/user-guide.html)
+for codelists, project configuration, and region processing in the ECE documentation.
 
 ## Acknowledgement
 
