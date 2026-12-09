@@ -290,9 +290,9 @@ class NutsProcessor(Processor):
     def _apply_nuts_processing(
         self,
         model_df: IamDataFrame,
+        available_variables: set[str],
         return_aggregation_difference: bool = False,
         rtol_difference: float = 0.01,
-        available_variables: set[str] | None = None,
     ):
         """Apply the full NUTS aggregation pipeline for a single model.
 
@@ -305,8 +305,9 @@ class NutsProcessor(Processor):
         rtol_difference : float, optional
             Relative tolerance used when comparing pre-aggregated country data
             against freshly aggregated values.
-        available_variables : set of str, optional
+        available_variables : set of str
             Variables present in the full submitted dataset.
+
         Returns
         -------
         tuple[IamDataFrame, Any]
@@ -398,10 +399,5 @@ class NutsProcessor(Processor):
             if nuts_to_keep:
                 _data = pd.concat([_data, _df.filter(region=list(nuts_to_keep))._data])
 
-        _log_missing_weights(
-            missing_weights,
-            set(model_df.variable)
-            if available_variables is None
-            else available_variables,
-        )
+        _log_missing_weights(missing_weights, available_variables)
         return IamDataFrame(_data, meta=model_df.meta), difference

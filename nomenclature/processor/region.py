@@ -699,9 +699,9 @@ class RegionProcessor(Processor):
     def _apply_region_processing(
         self,
         model_df: IamDataFrame,
+        available_variables: set[str],
         return_aggregation_difference: bool = False,
         rtol_difference: float = 0.01,
-        available_variables: set[str] | None = None,
     ) -> tuple[IamDataFrame, pd.DataFrame]:
         """Apply region processing for a single model"""
         if len(model_df.model) != 1:
@@ -760,12 +760,7 @@ class RegionProcessor(Processor):
                     )
                     _processed_data.extend(aggregated)
 
-            _log_missing_weights(
-                missing_weights,
-                set(model_df.variable)
-                if available_variables is None
-                else available_variables,
-            )
+            _log_missing_weights(missing_weights, available_variables)
 
             # Compare & merge with pre-aggregated data
             _data, difference = merge_with_preaggregated_data(
