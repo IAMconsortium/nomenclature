@@ -1099,9 +1099,10 @@ def _compare_and_merge(
     if not return_aggregation_difference:
         logger.info(
             "Please refer to the user guide of the nomenclature package: "
-            "https://docs.ece.iiasa.ac.at/user-guide/nomenclature/model-mappings.html"
-            "#computing-differences-between-original-and-aggregated-data "
-            "for obtaining the differences as dataframe or file."
+            "https://docs.ece.iiasa.ac.at/user-guide/nomenclature/"
+            "model-mappings.html#computing-differences-between-original-and"
+            "-aggregated-data for obtaining the differences as "
+            "dataframe or file."
         )
     # Merge aggregated data onto original common-region data
     index = aggregated.index.difference(original.index)
