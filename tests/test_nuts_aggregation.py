@@ -242,17 +242,15 @@ def test_missing_weights_with_only_nuts_data(caplog):
     assert set(result.region) == {"AT111", "AT112"}
     assert any(
         r.levelname == "WARNING"
-        and "Weights missing from dataset" in r.getMessage()
+        and "Weights missing from model dataset" in r.getMessage()
         and "Emissions|CO2" in r.getMessage()
         and "Price|Carbon" in r.getMessage()
         for r in caplog.records
     )
 
 
-def test_missing_nuts_weight_present_in_other_model_is_error(caplog):
-    """
-    Test missing NUTS weights in one model are logged as an error if
-    present in another model."""
+def test_missing_weight_report_is_model_specific(caplog):
+    """Test weight only present in another model must not raise an error."""
     df = IamDataFrame(
         pd.DataFrame(
             [
@@ -269,12 +267,9 @@ def test_missing_nuts_weight_present_in_other_model_is_error(caplog):
     dsd.variable.mapping.update(weighted_dsd.variable.mapping)
     NutsProcessor.from_definition(dsd).apply(df)
 
-    assert any(
-        r.levelname == "ERROR"
-        and "region=AT111, year=2005: Price|Carbon" in r.getMessage()
-        for r in caplog.records
-    )
-    assert "Weights missing from dataset" not in caplog.text
+    assert "Weights missing from model dataset" in caplog.text
+    assert "'model_a' / 'scen_a'" in caplog.text
+    assert "Missing weight check" not in caplog.text
 
 
 def test_eu27_aggregation_without_uk():

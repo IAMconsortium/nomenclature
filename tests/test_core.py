@@ -388,24 +388,22 @@ def test_missing_weight_log_severity(method, weight_present, caplog):
     records = [
         r
         for r in caplog.records
-        if "Weights missing from dataset" in r.getMessage()
+        if "Weights missing from model dataset" in r.getMessage()
         or "Missing weight check" in r.getMessage()
     ]
     # If weighted variable isn't in data, no error is logged.
     if weight_present == "neither":
         assert not records
-    # If weighted variable is in data, but not the weight, a warning is logged.
-    elif weight_present == "absent":
+    # If the weight is absent from this model, a warning is logged.
+    elif weight_present in ("absent", "other_model"):
         assert len(records) == 1
         assert records[0].levelname == "WARNING"
         assert "Emissions|CO2" in records[0].getMessage()
         assert "Price|Carbon" in records[0].getMessage()
         assert "'model_a' / 'scen_a'" in records[0].getMessage()
-        assert "'model_a' / 'scen_b'" in records[0].getMessage()
         assert "region=" not in records[0].getMessage()
     else:
-        # If weighted variable is in data, and the weight is present for another
-        # model or scenario, an error is logged.
+        # A weight present for another scenario of the same model is partially missing.
         assert len(records) == 1
         assert records[0].levelname == "ERROR"
         assert "'model_a', 'scen_a'" in records[0].getMessage()
@@ -447,8 +445,6 @@ def test_missing_weights_skip_when_other_scenario_has_no_data():
     )
     missing_weights = []
     with patch.object(IamDataFrame, "aggregate_region") as aggregate:
-        # region_A is flagged, region_B is excluded
-        # World has no data to aggregate, and the result is None
         result = _aggregate_region(
             df, "Price", "World", ["region_A"], missing_weights, weight="Weight"
         )
