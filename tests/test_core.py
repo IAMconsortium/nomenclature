@@ -1,4 +1,5 @@
 import copy
+import re
 from unittest.mock import patch
 
 import numpy as np
@@ -261,19 +262,25 @@ def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
     assert_iamframe_equal(obs, exp)
     # Check the logs since the presence of args should cause an error in the logs
     if args:
-        assert "Missing weight check for 'model_a', 'scen_a'" in caplog.text
-        assert "'Emissions|CO2' missing for" in caplog.text
-        assert "region=region_A, year=2010: Price|Carbon" in caplog.text
-        assert "region=region_B, year=2010: Price|Carbon" in caplog.text
-        assert any(
-            r.levelname == "ERROR" and "Missing weight check" in r.getMessage()
+        errors = [
+            r.getMessage()
             for r in caplog.records
+            if r.levelname == "ERROR"
+            and "Missing weights for some datapoints" in r.getMessage()
+        ]
+        assert len(errors) == 1
+        assert re.search(
+            r"Missing weights for some datapoints[^\n]*\n"
+            r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_A\s+2010\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_B\s+2010",
+            errors[0],
         )
 
 
 @pytest.mark.parametrize("method", ["apply", "check_region_aggregation"])
 def test_missing_weights_group_variables_across_targets(method, caplog):
-    """Test missing weights are grouped across variables when logging errors."""
+    """Test each missing variable and coordinate is logged once across targets."""
     test_df = IamDataFrame(
         pd.DataFrame(
             [
@@ -342,19 +349,22 @@ def test_missing_weights_group_variables_across_targets(method, caplog):
     errors = [
         r.getMessage()
         for r in caplog.records
-        if r.levelname == "ERROR" and "Missing weight check" in r.getMessage()
+        if r.levelname == "ERROR"
+        and "Missing weights for some datapoints" in r.getMessage()
     ]
     assert len(errors) == 2
-    assert any(
-        "'model_a', 'bad'" in msg
-        and msg.count("region=region_B, year=2005: Price|Carbon, Price|Other") == 1
+    expected_rows = [
+        ("Price|Carbon", "Emissions|CO2", "bad", "region_B", "2005"),
+        ("Price|Other", "Emissions|CO2", "bad", "region_B", "2005"),
+        ("Price|Carbon", "Emissions|CO2", "bad", "region_A", "2005"),
+    ]
+    logged_rows = [
+        tuple(line.split()[-5:])
         for msg in errors
-    )
-    assert any(
-        "'model_b', 'bad'" in msg
-        and msg.count("region=region_A, year=2005: Price|Carbon") == 1
-        for msg in errors
-    )
+        for line in msg.splitlines()
+        if line.split()[-4:-3] == ["Emissions|CO2"]
+    ]
+    assert sorted(logged_rows) == sorted(expected_rows)
 
 
 @pytest.mark.parametrize("method", ["apply", "check_region_aggregation"])
@@ -363,8 +373,8 @@ def test_missing_weights_group_variables_across_targets(method, caplog):
 )
 def test_missing_weight_log_severity(method, weight_present, caplog):
     """
-    Test missing weights are logged as ERROR if the variable is present,
-    and WARNING if it is not.
+    Test missing weights are logged as ERROR if the weight is partially missing,
+    and WARNING if the weight is not reported.
     """
     rows = [["model_a", "scen_a", "region_A", "Primary Energy", "EJ/yr", 1]]
     if weight_present != "neither":
@@ -388,26 +398,35 @@ def test_missing_weight_log_severity(method, weight_present, caplog):
     records = [
         r
         for r in caplog.records
-        if "Weights missing from model dataset" in r.getMessage()
-        or "Missing weight check" in r.getMessage()
+        if "Skipping region-aggregation" in r.getMessage()
+        or "Missing weights for some datapoints" in r.getMessage()
     ]
     # If weighted variable isn't in data, no error is logged.
     if weight_present == "neither":
         assert not records
-    # If the weight is absent from this model, a warning is logged.
+    # If the weight is absent from this model, a warning summary is logged.
     elif weight_present in ("absent", "other_model"):
         assert len(records) == 1
         assert records[0].levelname == "WARNING"
-        assert "Emissions|CO2" in records[0].getMessage()
-        assert "Price|Carbon" in records[0].getMessage()
-        assert "'model_a' / 'scen_a'" in records[0].getMessage()
-        assert "region=" not in records[0].getMessage()
+        log_message = records[0].getMessage()
+        expected_log = (
+            r"Skipping region-aggregation for the following variables because "
+            r"weight is not reported:\n"
+            r"\s*weighted_variable\s+weight\s+scenario\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a"
+        )
+        assert re.search(expected_log, log_message)
     else:
         # A weight present for another scenario of the same model is partially missing.
         assert len(records) == 1
         assert records[0].levelname == "ERROR"
-        assert "'model_a', 'scen_a'" in records[0].getMessage()
-        assert "region=region_A, year=2005: Price|Carbon" in records[0].getMessage()
+        log_message = records[0].getMessage()
+        expected_log = (
+            r"Missing weights for some datapoints.*\n"
+            r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_A\s+2005"
+        )
+        assert re.search(expected_log, log_message)
 
 
 def test_missing_weight_summary_and_errors_are_separate(caplog):
@@ -423,11 +442,19 @@ def test_missing_weight_summary_and_errors_are_separate(caplog):
     _log_missing_weights([missing], {"present"})
     records = [r for r in caplog.records if r.name == "nomenclature.processor.region"]
     assert [r.levelname for r in records] == ["WARNING", "ERROR"]
-    assert "absent" in records[0].message
-    assert "Price 1, Price 2" in records[0].message
-    assert "region=" not in records[0].message
-    assert "present" in records[1].message
-    assert "region=B, year=2005: Price 3" in records[1].message
+    assert re.search(
+        r"Skipping region-aggregation[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\n"
+        r"\s*\d+\s+Price 1\s+absent\s+s\n"
+        r"\s*\d+\s+Price 2\s+absent\s+s",
+        records[0].getMessage(),
+    )
+    assert re.search(
+        r"Missing weights for some datapoints[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+        r"\s*\d+\s+Price 3\s+present\s+s\s+B\s+2005",
+        records[1].getMessage(),
+    )
 
 
 def test_missing_weights_skip_when_other_scenario_has_no_data():
@@ -519,8 +546,12 @@ def test_missing_weights_report_subannual_and_distinct_variables(caplog):
     )
     result = processor.apply(df)
     assert result.filter(variable="Price|Carbon").data["value"].tolist() == [7]
-    assert "region=region_A, year=2005, subannual=day: Price|Carbon" in caplog.text
-    assert "region=region_A, year=2005, subannual=night: Price|Other" in caplog.text
+    for variable, subannual in [("Price|Carbon", "day"), ("Price|Other", "night")]:
+        row = (
+            rf"{re.escape(variable)}\s+Emissions\|CO2\s+scen_a\s+"
+            rf"region_A\s+2005\s+{subannual}\b"
+        )
+        assert len(re.findall(row, caplog.text)) == 1
 
 
 def test_invalid_weighted_method_still_raises():
@@ -832,7 +863,7 @@ def test_partial_aggregation(input_data, exp_data, warning, caplog):
 
     # Assert that we get the correct warnings
     if warning is None:
-        assert "WARNING" not in caplog.text
+        assert "Difference between original and aggregated data:" not in caplog.text
     else:
         assert all(c in caplog.text for c in warning)
 

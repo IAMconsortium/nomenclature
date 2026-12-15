@@ -1,4 +1,5 @@
 # tests/test_nuts_aggregation.py
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -216,10 +217,21 @@ def test_missing_weights_error_once(caplog):
     errors = [
         record.getMessage()
         for record in caplog.records
-        if record.levelname == "ERROR" and "Missing weight check" in record.getMessage()
+        if record.levelname == "ERROR"
+        and "Missing weights for some datapoints" in record.getMessage()
     ]
     assert len(errors) == 1
-    assert f"region={countries[0]}, year=2005: Price|Carbon" in errors[0]
+    expected_row = (
+        rf"Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+"
+        rf"{re.escape(countries[0])}\s+2005\b"
+    )
+    assert re.search(
+        r"Missing weights for some datapoints[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+        rf"\s*\d+\s+{expected_row}",
+        errors[0],
+    )
+    assert len(re.findall(expected_row, errors[0])) == 1
 
 
 def test_missing_weights_with_only_nuts_data(caplog):
@@ -242,9 +254,12 @@ def test_missing_weights_with_only_nuts_data(caplog):
     assert set(result.region) == {"AT111", "AT112"}
     assert any(
         r.levelname == "WARNING"
-        and "Weights missing from model dataset" in r.getMessage()
-        and "Emissions|CO2" in r.getMessage()
-        and "Price|Carbon" in r.getMessage()
+        and re.search(
+            r"Skipping region-aggregation[^\n]*\n"
+            r"\s*weighted_variable\s+weight\s+scenario\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a",
+            r.getMessage(),
+        )
         for r in caplog.records
     )
 
@@ -267,9 +282,17 @@ def test_missing_weight_report_is_model_specific(caplog):
     dsd.variable.mapping.update(weighted_dsd.variable.mapping)
     NutsProcessor.from_definition(dsd).apply(df)
 
-    assert "Weights missing from model dataset" in caplog.text
-    assert "'model_a' / 'scen_a'" in caplog.text
-    assert "Missing weight check" not in caplog.text
+    assert re.search(
+        r"Skipping region-aggregation[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\n"
+        r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a",
+        caplog.text,
+    )
+    assert not any(
+        r.levelname == "ERROR"
+        and "Missing weights for some datapoints" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_eu27_aggregation_without_uk():

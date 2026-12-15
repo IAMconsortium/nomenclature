@@ -1025,39 +1025,27 @@ def _log_missing_weights(
         return
     missing = pd.concat(missing_weights, ignore_index=True).drop_duplicates()
     fully_missing = missing[~missing["weight"].isin(model_variables)]
+
+    column_order = ["weighted_variable", "weight", "scenario"]
+
     if not fully_missing.empty:
-        lines = ["Weights missing from model dataset; weighted aggregation skipped:"]
-        for weight, group in fully_missing.groupby("weight", sort=True):
-            variables = ", ".join(sorted(group["weighted_variable"].unique()))
-            runs = ", ".join(
-                f"'{model}' / '{scenario}'"
-                for model, scenario in sorted(
-                    set(zip(group["model"], group["scenario"]))
-                )
-            )
-            lines.append(f"- '{weight}' (weight for {variables}; {runs})")
-        logger.warning("\n".join(lines))
+        logger.warning(
+            "Skipping region-aggregation for the following variables because "
+            "weight is not reported:\n"
+            + str(fully_missing[column_order].drop_duplicates())
+        )
+
     partially_missing = missing[missing["weight"].isin(model_variables)]
-    coordinates = [
-        c
-        for c in partially_missing.columns
-        if c not in ("model", "scenario", "weight", "weighted_variable")
-    ]
-    for (model, scenario), group in partially_missing.groupby(
-        ["model", "scenario"], sort=True
-    ):
-        lines = [
-            f"Missing weight check for '{model}', '{scenario}' found:",
-            "Rows without weights are excluded; aggregates may be partial or skipped.",
+    if not partially_missing.empty:
+        columns = column_order + [
+            c
+            for c in partially_missing.columns
+            if c not in column_order and c != "model"
         ]
-        for weight, weight_group in group.groupby("weight", sort=True):
-            lines.append(f"- '{weight}' missing for:")
-            for values, variables in weight_group.groupby(
-                coordinates, sort=True, dropna=False
-            )["weighted_variable"]:
-                coord = ", ".join(f"{c}={v}" for c, v in zip(coordinates, values))
-                lines.append(f"  - {coord}: {', '.join(sorted(variables))}")
-        logger.error("\n".join(lines))
+        logger.error(
+            "Missing weights for some datapoints, aggregates for the corresponding variables may be incorrect:\n"
+            + str(partially_missing[columns])
+        )
 
 
 def _compare_and_merge(
