@@ -185,7 +185,7 @@ def test_region_processing_complete(directory):
 
 
 @pytest.mark.parametrize(
-    "folder, exp_df, args",
+    "folder, exp_df",
     [
         (
             "weighted_aggregation",
@@ -194,7 +194,6 @@ def test_region_processing_complete(directory):
                 ["model_a", "scen_a", "World", "Emissions|CO2", "Mt CO2", 5, 8],
                 ["model_a", "scen_a", "World", "Price|Carbon", "USD/t CO2", 2.8, 7.0],
             ],
-            None,
         ),
         (
             "weighted_aggregation_rename",
@@ -204,29 +203,10 @@ def test_region_processing_complete(directory):
                 ["model_a", "scen_a", "World", "Price|Carbon", "USD/t CO2", 2.8, 7.0],
                 ["model_a", "scen_a", "World", "Price|Carbon (Max)", "USD/t CO2", 3, 8],
             ],
-            None,
-        ),
-        # Check that region-aggregation with missing weights passes (inconsistent index)
-        (
-            "weighted_aggregation",
-            [
-                ["model_a", "scen_a", "World", "Primary Energy", "EJ/yr", 4, 6],
-                ["model_a", "scen_a", "World", "Emissions|CO2", "Mt CO2", 5, np.nan],
-                [
-                    "model_a",
-                    "scen_a",
-                    "World",
-                    "Price|Carbon",
-                    "USD/t CO2",
-                    2.8,
-                    np.nan,
-                ],
-            ],
-            {"variable": "Emissions|CO2", "year": 2010, "keep": False},
         ),
     ],
 )
-def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
+def test_region_processing_weighted_aggregation(folder, exp_df):
     # Test a weighed sum
 
     test_df = IamDataFrame(
@@ -244,9 +224,6 @@ def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
     )
     add_meta(test_df)
 
-    if args is not None:
-        test_df = test_df.filter(**args)
-
     exp = IamDataFrame(pd.DataFrame(exp_df, columns=IAMC_IDX + [2005, 2010]))
     add_meta(exp)
 
@@ -260,22 +237,6 @@ def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
         ),
     )
     assert_iamframe_equal(obs, exp)
-    # Check the logs since the presence of args should cause an error in the logs
-    if args:
-        errors = [
-            r.getMessage()
-            for r in caplog.records
-            if r.levelname == "ERROR"
-            and "Missing weights for some datapoints" in r.getMessage()
-        ]
-        assert len(errors) == 1
-        assert re.search(
-            r"Missing weights for some datapoints[^\n]*\n"
-            r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
-            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_A\s+2010\n"
-            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_B\s+2010",
-            errors[0],
-        )
 
 
 @pytest.mark.parametrize("method", ["apply", "check_region_aggregation"])

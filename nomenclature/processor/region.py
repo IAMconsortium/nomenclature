@@ -866,12 +866,15 @@ def aggregate_region_with_variable_rules(
         Aggregated data series
     """
     aggregated_data = []
-    regions = (target_region, constituent_regions)
 
     # Simple aggregation (default sum)
     simple_vars = [var for var in variable_codelist.vars_default_agg_args(df.variable)]
     if simple_vars:
-        _df = df.aggregate_region(simple_vars, *regions)
+        _df = df.aggregate_region(
+            simple_vars,
+            region=target_region,
+            subregions=constituent_regions,
+        )
         if _df is not None and not _df.empty:
             aggregated_data.append(_df._data)
 
@@ -882,7 +885,8 @@ def aggregate_region_with_variable_rules(
             _df = _aggregate_region(
                 df,
                 var.name,
-                *regions,
+                target_region=target_region,
+                constituent_regions=constituent_regions,
                 missing_weights=missing_weights,
                 **var.pyam_agg_kwargs,
             )
@@ -895,7 +899,8 @@ def aggregate_region_with_variable_rules(
                     _df = _aggregate_region(
                         df,
                         var.name,
-                        *regions,
+                        target_region=target_region,
+                        constituent_regions=constituent_regions,
                         missing_weights=missing_weights,
                         **_kwargs,
                     )
@@ -997,7 +1002,12 @@ def _aggregate_region(
             df = df.copy()
             # Drop missing weights
             df._data = df._data.drop(missing)
-    return df.aggregate_region(var, target_region, constituent_regions, **kwargs)
+    return df.aggregate_region(
+        var,
+        region=target_region,
+        subregions=constituent_regions,
+        **kwargs,
+    )
 
 
 def _find_missing_weights(
@@ -1005,10 +1015,8 @@ def _find_missing_weights(
 ) -> tuple[pd.MultiIndex, pd.MultiIndex]:
     """Check each weighted variable row has a matching weight row."""
     variable_unit = ["variable", "unit"]
-    region_rows = df._apply_filters(region=regions)
-
-    variable_rows = df._data[region_rows & df._apply_filters(variable=var)].index
-    weight_rows = df._data[region_rows & df._apply_filters(variable=weight)].index
+    variable_rows = df.filter(region=regions, variable=var)._data.index
+    weight_rows = df.filter(region=regions, variable=weight)._data.index
 
     variable_coordinates = variable_rows.droplevel(variable_unit)
     weight_coordinates = weight_rows.droplevel(variable_unit)
