@@ -1,4 +1,5 @@
 # tests/test_nuts_aggregation.py
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -172,6 +173,126 @@ def test_eu27_uk_aggregation_with_uk():
     assert (eu_data.data["value"] == eu_value).all()
     eu_uk_data = result.filter(region="European Union and United Kingdom")
     assert (eu_uk_data.data["value"] == eu_value + 1.0).all()
+
+
+def test_missing_weights_error_once(caplog):
+    """Test missing weights are logged once across EU aggregates."""
+    countries = EU27_NAMES[:EU27_MIN_COUNTRIES] + [UK_NAME]
+    test_df = IamDataFrame(
+        pd.DataFrame(
+            [
+                [
+                    "model_a",
+                    "scen_a",
+                    country,
+                    "Price|Carbon",
+                    "USD/t CO2",
+                    100 if country == countries[0] else 2,
+                ]
+                for country in countries
+            ]
+            + [
+                ["model_a", "scen_a", country, "Emissions|CO2", "Mt CO2", 1]
+                for country in countries[1:]
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+
+    dsd = DataStructureDefinition(NUTS_TEST_DIR / "definitions")
+    weighted_dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    # Add weighted aggregation mapping to definition for Price|Carbon
+    dsd.variable.mapping.update(weighted_dsd.variable.mapping)
+    processor = NutsProcessor.from_definition(dsd)
+
+    result = processor.apply(test_df)
+
+    targets = {"European Union", "European Union and United Kingdom"}
+    assert targets <= set(result.filter(variable="Emissions|CO2").region)
+    prices = result.filter(variable="Price|Carbon", region=targets)
+    assert set(prices.region) == targets
+    assert (prices.data["value"] == 2).all()
+    errors = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelname == "ERROR"
+        and "Missing weights for some datapoints" in record.getMessage()
+    ]
+    assert len(errors) == 1
+    expected_row = (
+        rf"Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+"
+        rf"{re.escape(countries[0])}\s+2005\b"
+    )
+    assert re.search(
+        r"Missing weights for some datapoints[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+        rf"\s*\d+\s+{expected_row}",
+        errors[0],
+    )
+    assert len(re.findall(expected_row, errors[0])) == 1
+
+
+def test_missing_weights_with_only_nuts_data(caplog):
+    """Test missing weights are logged for NUTS aggregation."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                ["model_a", "scen_a", "AT111", "Price|Carbon", "USD/t CO2", 2],
+                ["model_a", "scen_a", "AT112", "Price|Carbon", "USD/t CO2", 3],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(NUTS_TEST_DIR / "definitions")
+    weighted_dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable.mapping.update(weighted_dsd.variable.mapping)
+    result = NutsProcessor.from_definition(dsd).apply(df)
+    assert set(result.region) == {"AT111", "AT112"}
+    assert any(
+        r.levelname == "WARNING"
+        and re.search(
+            r"Skipping region-aggregation[^\n]*\n"
+            r"\s*weighted_variable\s+weight\s+scenario\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a",
+            r.getMessage(),
+        )
+        for r in caplog.records
+    )
+
+
+def test_missing_weight_report_is_model_specific(caplog):
+    """Test weight only present in another model must not raise an error."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                ["model_a", "scen_a", "AT111", "Price|Carbon", "USD/t CO2", 2],
+                ["model_b", "scen_b", "AT112", "Emissions|CO2", "Mt CO2", 1],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(NUTS_TEST_DIR / "definitions")
+    weighted_dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable.mapping.update(weighted_dsd.variable.mapping)
+    NutsProcessor.from_definition(dsd).apply(df)
+
+    assert re.search(
+        r"Skipping region-aggregation[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\n"
+        r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a",
+        caplog.text,
+    )
+    assert not any(
+        r.levelname == "ERROR"
+        and "Missing weights for some datapoints" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_eu27_aggregation_without_uk():

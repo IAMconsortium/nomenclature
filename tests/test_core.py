@@ -1,4 +1,5 @@
 import copy
+import re
 from unittest.mock import patch
 
 import numpy as np
@@ -9,10 +10,16 @@ from pandas.testing import assert_frame_equal
 from pyam import IamDataFrame, assert_iamframe_equal
 from pyam.utils import IAMC_IDX
 
+from nomenclature.code import RegionCode
 from nomenclature.core import process
 from nomenclature.definition import DataStructureDefinition
 from nomenclature.exceptions import UnknownRegionError
-from nomenclature.processor.region import RegionProcessor
+from nomenclature.processor.region import (
+    CommonRegion,
+    RegionProcessor,
+    _aggregate_region,
+    _log_missing_weights,
+)
 
 
 @pytest.mark.parametrize("model_name", ["model_a", "model_b"])
@@ -178,7 +185,7 @@ def test_region_processing_complete(directory):
 
 
 @pytest.mark.parametrize(
-    "folder, exp_df, args",
+    "folder, exp_df",
     [
         (
             "weighted_aggregation",
@@ -187,7 +194,6 @@ def test_region_processing_complete(directory):
                 ["model_a", "scen_a", "World", "Emissions|CO2", "Mt CO2", 5, 8],
                 ["model_a", "scen_a", "World", "Price|Carbon", "USD/t CO2", 2.8, 7.0],
             ],
-            None,
         ),
         (
             "weighted_aggregation_rename",
@@ -197,21 +203,10 @@ def test_region_processing_complete(directory):
                 ["model_a", "scen_a", "World", "Price|Carbon", "USD/t CO2", 2.8, 7.0],
                 ["model_a", "scen_a", "World", "Price|Carbon (Max)", "USD/t CO2", 3, 8],
             ],
-            None,
-        ),
-        # Check that region-aggregation with missing weights passes (inconsistent index)
-        # TODO check the log output
-        (
-            "weighted_aggregation",
-            [
-                ["model_a", "scen_a", "World", "Primary Energy", "EJ/yr", 4, 6],
-                ["model_a", "scen_a", "World", "Emissions|CO2", "Mt CO2", 5, np.nan],
-            ],
-            {"variable": "Emissions|CO2", "year": 2010, "keep": False},
         ),
     ],
 )
-def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
+def test_region_processing_weighted_aggregation(folder, exp_df):
     # Test a weighed sum
 
     test_df = IamDataFrame(
@@ -229,9 +224,6 @@ def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
     )
     add_meta(test_df)
 
-    if args is not None:
-        test_df = test_df.filter(**args)
-
     exp = IamDataFrame(pd.DataFrame(exp_df, columns=IAMC_IDX + [2005, 2010]))
     add_meta(exp)
 
@@ -245,13 +237,300 @@ def test_region_processing_weighted_aggregation(folder, exp_df, args, caplog):
         ),
     )
     assert_iamframe_equal(obs, exp)
-    # Check the logs since the presence of args should cause a warning in the logs
-    if args:
-        logmsg = (
-            "Could not aggregate 'Price|Carbon' for region 'World' "
-            "({'weight': 'Emissions|CO2'})"
+
+
+@pytest.mark.parametrize("method", ["apply", "check_region_aggregation"])
+def test_missing_weights_group_variables_across_targets(method, caplog):
+    """Test each missing variable and coordinate is logged once across targets."""
+    test_df = IamDataFrame(
+        pd.DataFrame(
+            [
+                # Both prices share a missing weight in region_B in 2005.
+                ["model_a", "bad", "region_A", "Price|Carbon", "USD/t CO2", 2, 3],
+                ["model_a", "bad", "region_B", "Price|Carbon", "USD/t CO2", 20, 30],
+                ["model_a", "bad", "region_A", "Price|Other", "USD/t CO2", 3, 5],
+                ["model_a", "bad", "region_B", "Price|Other", "USD/t CO2", 30, 50],
+                ["model_a", "bad", "region_A", "Emissions|CO2", "Mt CO2", 1, 1],
+                ["model_a", "bad", "region_B", "Emissions|CO2", "Mt CO2", np.nan, 1],
+                # Weighted variable has all weights available.
+                ["model_a", "good", "region_A", "Price|Carbon", "USD/t CO2", 4, 5],
+                ["model_a", "good", "region_A", "Emissions|CO2", "Mt CO2", 1, 1],
+                # model_b has missing weights for region_A in 2005.
+                ["model_b", "bad", "region_A", "Price|Carbon", "USD/t CO2", 10, 30],
+                ["model_b", "bad", "region_B", "Price|Carbon", "USD/t CO2", 20, 40],
+                ["model_b", "bad", "region_A", "Emissions|CO2", "Mt CO2", np.nan, 1],
+                ["model_b", "bad", "region_B", "Emissions|CO2", "Mt CO2", 1, 1],
+            ],
+            columns=IAMC_IDX + [2005, 2010],
         )
-        assert logmsg in caplog.text
+    )
+    dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    # Add second variable to check grouping in log
+    dsd.variable.mapping["Price|Other"] = dsd.variable["Price|Carbon"].model_copy(
+        update={"name": "Price|Other"}
+    )
+    processor = RegionProcessor.from_directory(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "aggregate", dsd
+    )
+    processor.region_codelist.mapping["region_D"] = RegionCode(name="region_D")
+    # Add common region to check skipping all missing weights
+    processor.mappings["model_a"].common_regions.append(
+        CommonRegion(name="region_D", constituent_regions=["region_A", "region_C"])
+    )
+    processor.mappings["model_b"] = processor.mappings["model_a"]
+
+    if method == "apply":
+        obs = processor.apply(test_df)
+    else:
+        obs, _ = processor.check_region_aggregation(test_df)
+
+    exp = IamDataFrame(
+        pd.DataFrame(
+            [
+                # Partial aggregation (only uses region_A for 2005, region_B weight is missing)
+                ["model_a", "bad", "World", "Price|Carbon", "USD/t CO2", 2, 16.5],
+                ["model_a", "bad", "World", "Price|Other", "USD/t CO2", 3, 27.5],
+                # Full aggregation (all weights present)
+                ["model_a", "good", "World", "Price|Carbon", "USD/t CO2", 4, 5],
+                # Partial aggregation (only uses region_B for 2005, region_A weight is missing)
+                ["model_b", "bad", "World", "Price|Carbon", "USD/t CO2", 20, 35],
+                # Partial aggregation (only uses region_A, region_C has no data)
+                ["model_a", "bad", "region_D", "Price|Carbon", "USD/t CO2", 2, 3],
+                ["model_a", "bad", "region_D", "Price|Other", "USD/t CO2", 3, 5],
+                ["model_a", "good", "region_D", "Price|Carbon", "USD/t CO2", 4, 5],
+                # No aggregation for 2005 (region_A weight is missing, region_C has no data)
+                ["model_b", "bad", "region_D", "Price|Carbon", "USD/t CO2", np.nan, 30],
+            ],
+            columns=IAMC_IDX + [2005, 2010],
+        )
+    )
+    assert_iamframe_equal(obs.filter(variable=["Price|Carbon", "Price|Other"]), exp)
+    errors = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "ERROR"
+        and "Missing weights for some datapoints" in r.getMessage()
+    ]
+    assert len(errors) == 2
+    expected_rows = [
+        ("Price|Carbon", "Emissions|CO2", "bad", "region_B", "2005"),
+        ("Price|Other", "Emissions|CO2", "bad", "region_B", "2005"),
+        ("Price|Carbon", "Emissions|CO2", "bad", "region_A", "2005"),
+    ]
+    logged_rows = [
+        tuple(line.split()[-5:])
+        for msg in errors
+        for line in msg.splitlines()
+        if line.split()[-4:-3] == ["Emissions|CO2"]
+    ]
+    assert sorted(logged_rows) == sorted(expected_rows)
+
+
+@pytest.mark.parametrize("method", ["apply", "check_region_aggregation"])
+@pytest.mark.parametrize(
+    "weight_present", ["neither", "absent", "other_model", "other_scenario"]
+)
+def test_missing_weight_log_severity(method, weight_present, caplog):
+    """
+    Test missing weights are logged as ERROR if the weight is partially missing,
+    and WARNING if the weight is not reported.
+    """
+    rows = [["model_a", "scen_a", "region_A", "Primary Energy", "EJ/yr", 1]]
+    if weight_present != "neither":
+        rows.append(["model_a", "scen_a", "region_A", "Price|Carbon", "USD/t CO2", 2])
+    if weight_present == "other_model":
+        rows.append(["model_b", "scen_b", "region_A", "Emissions|CO2", "Mt CO2", 1])
+    if weight_present == "other_scenario":
+        rows.append(["model_a", "scen_b", "region_A", "Emissions|CO2", "Mt CO2", 1])
+    if weight_present == "absent":
+        rows.append(["model_a", "scen_b", "region_A", "Price|Carbon", "USD/t CO2", 2])
+    df = IamDataFrame(pd.DataFrame(rows, columns=IAMC_IDX + [2005]))
+    dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    processor = RegionProcessor.from_directory(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "aggregate", dsd
+    )
+
+    getattr(processor, method)(df)
+
+    records = [
+        r
+        for r in caplog.records
+        if "Skipping region-aggregation" in r.getMessage()
+        or "Missing weights for some datapoints" in r.getMessage()
+    ]
+    # If weighted variable isn't in data, no error is logged.
+    if weight_present == "neither":
+        assert not records
+    # If the weight is absent from this model, a warning summary is logged.
+    elif weight_present in ("absent", "other_model"):
+        assert len(records) == 1
+        assert records[0].levelname == "WARNING"
+        log_message = records[0].getMessage()
+        expected_log = (
+            r"Skipping region-aggregation for the following variables because "
+            r"weight is not reported:\n"
+            r"\s*weighted_variable\s+weight\s+scenario\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a"
+        )
+        assert re.search(expected_log, log_message)
+    else:
+        # A weight present for another scenario of the same model is partially missing.
+        assert len(records) == 1
+        assert records[0].levelname == "ERROR"
+        log_message = records[0].getMessage()
+        expected_log = (
+            r"Missing weights for some datapoints.*\n"
+            r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+            r"\s*\d+\s+Price\|Carbon\s+Emissions\|CO2\s+scen_a\s+region_A\s+2005"
+        )
+        assert re.search(expected_log, log_message)
+
+
+def test_missing_weight_summary_and_errors_are_separate(caplog):
+    """Test missing weights are logged as a summary and as individual errors."""
+    missing = pd.DataFrame(
+        [
+            ["m", "s", "A", 2005, "absent", "Price 1"],
+            ["m", "s", "B", 2010, "absent", "Price 2"],
+            ["m", "s", "B", 2005, "present", "Price 3"],
+        ],
+        columns=["model", "scenario", "region", "year", "weight", "weighted_variable"],
+    )
+    _log_missing_weights([missing], {"present"})
+    records = [r for r in caplog.records if r.name == "nomenclature.processor.region"]
+    assert [r.levelname for r in records] == ["WARNING", "ERROR"]
+    assert re.search(
+        r"Skipping region-aggregation[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\n"
+        r"\s*\d+\s+Price 1\s+absent\s+s\n"
+        r"\s*\d+\s+Price 2\s+absent\s+s",
+        records[0].getMessage(),
+    )
+    assert re.search(
+        r"Missing weights for some datapoints[^\n]*\n"
+        r"\s*weighted_variable\s+weight\s+scenario\s+region\s+year\n"
+        r"\s*\d+\s+Price 3\s+present\s+s\s+B\s+2005",
+        records[1].getMessage(),
+    )
+
+
+def test_missing_weights_skip_when_other_scenario_has_no_data():
+    """Test missing weights are skipped when the other scenario has no applicable data."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                # region_A has no weights for Price in 2005, so it is skipped
+                ["m", "bad", "region_A", "Price", "USD", 2],
+                # region_B isn't a constituent of World, so it is excluded from aggregation
+                ["m", "good", "region_B", "Price", "USD", 3],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    missing_weights = []
+    with patch.object(IamDataFrame, "aggregate_region") as aggregate:
+        result = _aggregate_region(
+            df, "Price", "World", ["region_A"], missing_weights, weight="Weight"
+        )
+    assert result is None
+    aggregate.assert_not_called()
+    assert len(missing_weights) == 1
+
+
+def test_missing_weights_preserve_other_region_aggregation_methods():
+    """Test missing weights are preserved when the aggregation method is not weighted average."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                ["model_a", "scen_a", "region_A", "Price|Carbon", "USD/t CO2", 3],
+                ["model_a", "scen_a", "region_B", "Price|Carbon", "USD/t CO2", 2],
+            ],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation_rename" / "dsd"
+    )
+    processor = RegionProcessor.from_directory(
+        TEST_DATA_DIR
+        / "region_processing"
+        / "weighted_aggregation_rename"
+        / "aggregate",
+        dsd,
+    )
+    result = processor.apply(df)
+    assert result.variable == ["Price|Carbon (Max)"]
+    assert result.data["value"].tolist() == [3]
+
+
+def test_missing_weights_report_subannual_and_distinct_variables(caplog):
+    """Test missing weights are reported for distinct variables and subannual values."""
+    df = IamDataFrame(
+        pd.DataFrame(
+            [
+                [
+                    "model_a",
+                    "scen_a",
+                    "region_A",
+                    "Price|Carbon",
+                    "USD/t CO2",
+                    "day",
+                    2,
+                ],
+                [
+                    "model_a",
+                    "scen_a",
+                    "region_A",
+                    "Price|Other",
+                    "USD/t CO2",
+                    "night",
+                    3,
+                ],
+                ["model_a", "scen_a", "World", "Price|Carbon", "USD/t CO2", "day", 7],
+                ["model_a", "scen_a", "World", "Emissions|CO2", "Mt CO2", "day", 1],
+            ],
+            columns=IAMC_IDX + ["subannual", 2005],
+        )
+    )
+    dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable.mapping["Price|Other"] = dsd.variable["Price|Carbon"].model_copy(
+        update={"name": "Price|Other"}
+    )
+    processor = RegionProcessor.from_directory(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "aggregate", dsd
+    )
+    result = processor.apply(df)
+    assert result.filter(variable="Price|Carbon").data["value"].tolist() == [7]
+    for variable, subannual in [("Price|Carbon", "day"), ("Price|Other", "night")]:
+        row = (
+            rf"{re.escape(variable)}\s+Emissions\|CO2\s+scen_a\s+"
+            rf"region_A\s+2005\s+{subannual}\b"
+        )
+        assert len(re.findall(row, caplog.text)) == 1
+
+
+def test_invalid_weighted_method_still_raises():
+    df = IamDataFrame(
+        pd.DataFrame(
+            [["model_a", "scen_a", "region_A", "Price|Carbon", "USD/t CO2", 2]],
+            columns=IAMC_IDX + [2005],
+        )
+    )
+    dsd = DataStructureDefinition(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "dsd"
+    )
+    dsd.variable["Price|Carbon"].method = "max"
+    processor = RegionProcessor.from_directory(
+        TEST_DATA_DIR / "region_processing" / "weighted_aggregation" / "aggregate", dsd
+    )
+    with pytest.raises(ValueError, match="Only method .* allowed for weighted average"):
+        processor.apply(df)
 
 
 def test_region_processing_skip_aggregation():
@@ -545,7 +824,7 @@ def test_partial_aggregation(input_data, exp_data, warning, caplog):
 
     # Assert that we get the correct warnings
     if warning is None:
-        assert "WARNING" not in caplog.text
+        assert "Difference between original and aggregated data:" not in caplog.text
     else:
         assert all(c in caplog.text for c in warning)
 
