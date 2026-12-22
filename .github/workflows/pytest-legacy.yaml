@@ -31,17 +31,13 @@ jobs:
         virtualenvs-in-project: true
         installer-parallel: true
 
-    #----------------------------------------------
-    # resolve pandas 2 dependencies for this job
-    #----------------------------------------------
-    - name: Resolve dependencies with pandas 2
-      run: poetry add "pandas@>=2.2,<3" --lock
-
-    #----------------------------------------------
-    # install the library and test dependencies
-    #----------------------------------------------
     - name: Install library and test dependencies
       run: poetry install --no-interaction --with dev
+
+    - name: Downgrade to pandas 2.2.x
+      run: |
+        poetry run pip install "pandas~=2.2.0"
+        poetry run python -c "import pandas; print(pandas.__version__)"
 
     - name: Test with pytest
       run: poetry run pytest tests
